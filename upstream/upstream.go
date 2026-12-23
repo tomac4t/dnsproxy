@@ -114,6 +114,12 @@ type Options struct {
 	// PreferIPv6 tells the bootstrapper to prefer IPv6 addresses for an
 	// upstream.
 	PreferIPv6 bool
+
+	// SOCKS5 is the address of the SOCKS5 proxy used to connect to the
+	// upstream.  If it is nil, the upstream is dialed directly.  It is set by
+	// [AddressToUpstream] from the `<socks5://...>` suffix of the upstream
+	// address.
+	SOCKS5 *url.URL
 }
 
 // Clone copies o to a new struct.
@@ -134,6 +140,7 @@ func (o *Options) Clone() (clone *Options) {
 		CipherSuites:              o.CipherSuites,
 		Logger:                    o.Logger,
 		Clock:                     o.Clock,
+		SOCKS5:                    o.SOCKS5,
 	}
 }
 
@@ -199,6 +206,16 @@ func AddressToUpstream(addr string, opts *Options) (u Upstream, err error) {
 
 	optsToUse := opts.Clone()
 
+	addr, socks5URL, err := splitSOCKS5Addr(addr)
+	if err != nil {
+		// Don't wrap the error, because it's informative enough as is.
+		return nil, err
+	}
+
+	if socks5URL != nil {
+		optsToUse.SOCKS5 = socks5URL
+	}
+
 	if optsToUse.Logger == nil {
 		optsToUse.Logger = slog.Default()
 	}
@@ -224,6 +241,14 @@ func AddressToUpstream(addr string, opts *Options) (u Upstream, err error) {
 	if err != nil {
 		// Don't wrap the error, because it's informative enough as is.
 		return nil, err
+	}
+
+	if optsToUse.SOCKS5 != nil {
+		err = validateSOCKS5Upstream(uu)
+		if err != nil {
+			// Don't wrap the error, because it's informative enough as is.
+			return nil, err
+		}
 	}
 
 	return urlToUpstream(uu, optsToUse)
@@ -294,6 +319,18 @@ func parseStamp(upsURL *url.URL, opts *Options) (u Upstream, err error) {
 	stamp, err := dnsstamps.NewServerStampFromString(upsURL.String())
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse %s: %w", upsURL, err)
+	}
+
+	if opts.SOCKS5 != nil {
+		switch stamp.Proto {
+		case dnsstamps.StampProtoTypeDoH, dnsstamps.StampProtoTypeTLS:
+			// Go on.
+		default:
+			return nil, fmt.Errorf(
+				"socks5 proxy is not supported for stamp protocol %s",
+				&stamp.Proto,
+			)
+		}
 	}
 
 	// TODO(e.burkov):  Port?
@@ -409,6 +446,15 @@ func newDialerInitializer(u *url.URL, opts *Options) (di DialerInitializer) {
 		l = opts.Logger.With(slogutil.KeyPrefix, "bootstrap")
 	} else {
 		l = slog.Default()
+	}
+
+	if opts.SOCKS5 != nil {
+		proxyURL := opts.SOCKS5
+		target := u.Host
+
+		return func() (h bootstrap.DialHandler, dialerErr error) {
+			return newSOCKS5DialHandler(proxyURL, opts.Timeout, target, l)
+		}
 	}
 
 	if netutil.IsValidIPPortString(u.Host) {

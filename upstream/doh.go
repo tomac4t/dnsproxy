@@ -100,6 +100,14 @@ func newDoH(addr *url.URL, opts *Options) (u Upstream, err error) {
 		httpVersions = DefaultHTTPVersions
 	}
 
+	if opts.SOCKS5 != nil {
+		// SOCKS5 proxies only support TCP connections, so HTTP/3 is not
+		// available for proxied upstreams.
+		httpVersions = slices.DeleteFunc(slices.Clone(httpVersions), func(v HTTPVersion) (ok bool) {
+			return v == HTTPVersion3
+		})
+	}
+
 	quicConf := &quic.Config{
 		KeepAlivePeriod: QUICKeepAlivePeriod,
 		TokenStore:      newQUICTokenStore(),
